@@ -1,0 +1,144 @@
+support-bot/
+│── bot.py
+│── requirements.txt
+│── Procfile
+│── README.md
+import os
+import asyncio
+from datetime import datetime
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import Command
+
+# Получаем переменные окружения (Railway их хранит)
+TOKEN = os.getenv("TOKEN")
+CHANNEL_ID = int(os.getenv("CHANNEL_ID"))
+
+bot = Bot(token=TOKEN)
+dp = Dispatcher()
+
+# В памяти (можно заменить на базу, если нужно сохранять дольше)
+user_data = {}       # {user_id: {"nickname": str, "role": str, "start_time": datetime}}
+ended_shifts = []    # [(nickname, worked_time_str)]
+
+
+# === START ===
+@dp.message(Command("start"))
+async def start(message: types.Message):
+    user_data[message.from_user.id] = {"nickname": None, "role": None, "start_time": None}
+    await message.answer("Привет! Введи свой никнейм (например: Виктория М.)")
+
+
+@dp.message(lambda m: m.from_user.id in user_data and user_data[m.from_user.id]["nickname"] is None)
+async def set_nickname(message: types.Message):
+    user_data[message.from_user.id]["nickname"] = message.text
+    keyboard = types.ReplyKeyboardMarkup(
+        keyboard=[
+            [types.KeyboardButton(text="Агент поддержки")],
+            [types.KeyboardButton(text="Старший смены поддержки")]
+        ],
+        resize_keyboard=True
+    )
+    await message.answer(f"Ник сохранён: {message.text}\nТеперь выбери должность:", reply_markup=keyboard)
+
+
+@dp.message(lambda m: m.text in ["Агент поддержки", "Старший смены поддержки"])
+async def set_role(message: types.Message):
+    role = "agent" if message.text == "Агент поддержки" else "senior"
+    user_data[message.from_user.id]["role"] = role
+    await message.answer(f"Вы выбрали роль: {message.text}\nКоманды:\n/hi — выйти на смену\n/bb — выйти со смены")
+
+
+# === HI ===
+@dp.message(Command("hi"))
+async def hi(message: types.Message):
+    uid = message.from_user.id
+    if uid not in user_data or not user_data[uid]["nickname"]:
+        await message.answer("Сначала введите ник через /start")
+        return
+
+    user_data[uid]["start_time"] = datetime.now()
+    nickname = user_data[uid]["nickname"]
+    role = user_data[uid]["role"]
+
+    if role == "agent":
+        await bot.send_message(CHANNEL_ID, f"{nickname} на смене")
+    else:
+        await bot.send_message(CHANNEL_ID, f"{nickname} (старший) на смене")
+
+    await message.answer("Вы вышли на смену ✅")
+
+
+# === BB ===
+@dp.message(Command("bb"))
+async def bb(message: types.Message):
+    uid = message.from_user.id
+    if uid not in user_data or not user_data[uid]["start_time"]:
+        await message.answer("Вы ещё не на смене.")
+        return
+
+    nickname = user_data[uid]["nickname"]
+    role = user_data[uid]["role"]
+
+    start = user_data[uid]["start_time"]
+    worked = datetime.now() - start
+    hours, rem = divmod(worked.total_seconds(), 3600)
+    minutes, _ = divmod(rem, 60)
+    worked_str = f"{int(hours)}ч {int(minutes)}м"
+
+    if role == "agent":
+        ended_shifts.append((nickname, worked_str))
+        await bot.send_message(CHANNEL_ID, f"{nickname} не на смене. Отработано: {worked_str}")
+    else:
+        await bot.send_message(CHANNEL_ID, f"{nickname} (старший) вышел со смены")
+
+    user_data[uid]["start_time"] = None
+    await message.answer(f"Вы вышли со смены. Отработано: {worked_str}")
+
+
+# === CHECK ===
+@dp.message(Command("check"))
+async def check(message: types.Message):
+    uid = message.from_user.id
+    if user_data.get(uid, {}).get("role") != "senior":
+        await message.answer("Команда только для старших.")
+        return
+
+    active = [u["nickname"] for u in user_data.values() if u["role"] == "agent" and u["start_time"]]
+    text = "Сейчас на смене:\n" + "\n".join(active) if active else "На смене никого нет."
+    await message.answer(text)
+
+
+# === END ===
+@dp.message(Command("end"))
+async def end(message: types.Message):
+    uid = message.from_user.id
+    if user_data.get(uid, {}).get("role") != "senior":
+        await message.answer("Команда только для старших.")
+        return
+
+    if ended_shifts:
+        text = "Завершённые смены:\n" + "\n".join([f"{n} — {t}" for n, t in ended_shifts])
+    else:
+        text = "Завершённых смен нет."
+
+    await message.answer(text)
+    ended_shifts.clear()
+
+
+# === Запуск ===
+async def main():
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+aiogram==3.*
+worker: python bot.py
+# Support Bot
+
+Телеграм-бот для выхода/входа со смен.  
+Команды:
+- /start — задать ник
+- /hi — выйти на смену
+- /bb — выйти со смены
+- /check — список агентов (для старшего)
+- /end — завершённые смены (для старшего)
